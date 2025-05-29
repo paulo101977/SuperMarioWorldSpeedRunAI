@@ -6,6 +6,125 @@ import os
 import re
 import random
 
+from pettingzoo import AECEnv
+from gymnasium import spaces
+import numpy as np
+import retro
+
+class RetroPettingZoo(AECEnv):
+    def __init__(self, env):
+        super().__init__()
+        self.env = env
+        self.players = ['player_0', 'player_1']
+        self.agent_order = self.players[:]
+        self.possible_agents = self.players[:]
+        self.agents = self.players[:]
+
+        obs_space = self.env.observation_space
+        self.observation_spaces = {agent: obs_space for agent in self.players}
+        self.action_spaces = {agent: spaces.Discrete(12) for agent in self.players}
+
+        self._agent_selector = self._agent_selector_func()
+        self.last_observation = None
+        self.last_rewards = {agent: 0 for agent in self.players}
+
+    def _agent_selector_func(self):
+        while True:
+            for agent in self.agent_order:
+                yield agent
+
+    def reset(self, seed=None, options=None):
+        self.agents = self.players[:]
+        self._agent_selector = self._agent_selector_func()
+        self.current_agent = next(self._agent_selector)
+        obs, _ = self.env.reset()
+        self.last_observation = obs
+        return {agent: obs for agent in self.agents}, {}
+
+    def observe(self, agent):
+        return self.last_observation
+
+    def step(self, action):
+        if self.dones[self.current_agent]:
+            self._was_done_step(action)
+            return
+
+        if self.current_agent == 'player_0':
+            self._last_p1_action = action
+            self.current_agent = next(self._agent_selector)
+        else:
+            self._last_p2_action = action
+            full_action = [self._last_p1_action, self._last_p2_action]
+            obs, rewards, term, _, _ = self.env.step(full_action)
+            self.last_observation = obs
+
+            self.rewards = {
+                "player_0": rewards[0],
+                "player_1": rewards[1]
+            }
+            self.dones = {
+                "player_0": term,
+                "player_1": term
+            }
+            self.current_agent = next(self._agent_selector)
+
+    def render(self):
+        self.env.render()
+
+    def close(self):
+        self.env.close()
+
+class AugmentObservation(gym.ObservationWrapper):
+    def __init__(self, env):
+        super().__init__(env)
+        self.observation_space = env.observation_space
+
+    def observation(self, obs):
+        # obs: shape (stack, H, W, C)
+        augmented = np.zeros_like(obs)
+
+        for i in range(obs.shape[0]):
+            frame = obs[i]
+            frame = self.random_brightness(frame)
+            frame = self.add_noise(frame)
+            frame = self.random_shift(frame)
+            augmented[i] = frame
+
+        return augmented
+
+    def random_brightness(self, frame):
+        factor = np.random.uniform(0.8, 1.2)
+        frame = np.clip(frame * factor, 0, 255).astype(np.uint8)
+        return frame
+
+    def add_noise(self, frame):
+        noise = np.random.normal(0, 5, frame.shape).astype(np.uint8)
+        frame = np.clip(frame + noise, 0, 255)
+        return frame
+
+    def random_shift(self, frame):
+        max_shift = 2
+        tx = np.random.randint(-max_shift, max_shift + 1)
+        ty = np.random.randint(-max_shift, max_shift + 1)
+        M = np.float32([[1, 0, tx], [0, 1, ty]])
+        frame = cv2.warpAffine(frame, M, (frame.shape[1], frame.shape[0]), borderMode=cv2.BORDER_REFLECT)
+        return frame
+
+class RandomStateWrapper(gym.Wrapper):
+    def __init__(self, env, states):
+        super().__init__(env)
+        
+        self.env = env
+        self.states = states
+
+    """Select a random state from folder STATE_PATH"""
+    def reset(self, **kwargs):
+        self.env.load_state(random.choice(self.states))
+        
+        obs, info = self.env.reset(**kwargs)
+    
+        return  obs, info
+
 class HPInfoWrapper(gym.Wrapper):
     def __init__(self, env, start_x, end_x, start_y, end_y, max_hp_pixels, start_color, end_color, debug = False):
         super().__init__(env)
