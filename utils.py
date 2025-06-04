@@ -10,6 +10,7 @@ from pettingzoo import AECEnv
 from gymnasium import spaces
 import numpy as np
 import retro
+import torch
 
 class RetroPettingZoo(AECEnv):
     def __init__(self, env):
@@ -75,20 +76,31 @@ class RetroPettingZoo(AECEnv):
         self.env.close()
 
 class AugmentObservation(gym.ObservationWrapper):
-    def __init__(self, env):
+    def __init__(self, env, noise=False, debug=False):
         super().__init__(env)
         self.observation_space = env.observation_space
+        self.debug=debug
+        self.noise=noise
 
     def observation(self, obs):
         # obs: shape (stack, H, W, C)
         augmented = np.zeros_like(obs)
 
-        for i in range(obs.shape[0]):
-            frame = obs[i]
-            frame = self.random_brightness(frame)
+        # for i in range(obs.shape[0]):
+        frame = obs.copy()
+        frame = self.random_brightness(frame)
+        frame = self.apply_blur(frame)
+        if self.noise:
             frame = self.add_noise(frame)
-            frame = self.random_shift(frame)
-            augmented[i] = frame
+        frame = self.random_shift(frame)
+            
+        # augmented[i] = frame
+        augmented = frame
+
+        if self.debug:
+            obs_bgr = cv2.cvtColor(augmented, cv2.COLOR_RGB2BGR)
+            cv2.imshow("Augmentation", obs_bgr)
+            cv2.waitKey(1)
 
         return augmented
 
@@ -101,6 +113,14 @@ class AugmentObservation(gym.ObservationWrapper):
         noise = np.random.normal(0, 5, frame.shape).astype(np.uint8)
         frame = np.clip(frame + noise, 0, 255)
         return frame
+
+    def apply_blur(self, frame):
+        # Apply Gaussian Blur with kernel 3x3 or 5x5
+        if np.random.rand() < 0.5:
+            ksize = np.random.choice([3, 5])
+            return cv2.GaussianBlur(frame, (ksize, ksize), 0)
+        else:
+            return frame
 
     def random_shift(self, frame):
         max_shift = 2
@@ -205,22 +225,35 @@ class ResizeObservation(gym.ObservationWrapper):
 
 
 class TrainAndLoggingCallback(BaseCallback):
-    def __init__(self, check_freq, save_path, save_freq, model, use_curriculum = False, verbose=1):
+    def __init__(self, check_freq, save_path, save_freq, model, use_curriculum = False, verbose=1, reward_net=None):
         super(TrainAndLoggingCallback, self).__init__(verbose)
         self.check_freq = check_freq
         self.save_freq = save_freq
         self.save_path = save_path
         self.use_curriculum = use_curriculum
         self.model = model
+        self.reward_net=reward_net
 
         self.best_reward = float('-inf')
         self.worst_reward = float('+inf')
         self.episode_rewards = []
         self.current_episode_reward = 0
+        self.counter = 0
+
 
     def _init_callback(self):
         if self.save_path is not None:
             os.makedirs(self.save_path, exist_ok=True)
+
+    def __call__(self, _locals=None, _globals=None):
+        self.counter += 1
+        latest_model = get_latest_model(self.save_path)
+        next_save_step = (int(re.search(r"best_model_(\d+)", str(latest_model)).group(1)) + self.check_freq) if latest_model else self.counter 
+        model_path = self.save_path / f"best_model_{next_save_step}"
+        reward_path = self.save_path / f"reward_net_{next_save_step}.pt"
+        self.model.save(model_path)
+        torch.save(self.reward_net.state_dict(), reward_path)
+        print(f"Model saved in: {model_path}")
 
     def _on_step(self):
         reward = self.locals["rewards"][0]
