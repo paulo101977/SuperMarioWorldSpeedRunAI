@@ -8,9 +8,71 @@ import random
 
 from pettingzoo import AECEnv
 from gymnasium import spaces
-import numpy as np
 import retro
 import torch
+from torch.utils.data import Dataset
+from imitation.data.types import Trajectory
+from imitation.data import rollout
+import numpy as np
+from torchvision import transforms
+from torchvision.transforms import functional as TF
+from PIL import Image
+import torch
+
+augmentation_fn = transforms.Compose([
+    transforms.ToPILImage(),
+    transforms.RandomApply([
+        transforms.ColorJitter(0.1, 0.1),
+        transforms.GaussianBlur(3)
+    ], p=0.5),
+    transforms.ToTensor()
+])
+
+def random_brightness(frame):
+    factor = np.random.uniform(0.8, 1.2)
+    frame = np.clip(frame * factor, 0, 255).astype(np.uint8)
+    return frame
+
+def add_noise(frame):
+    noise = np.random.normal(0, 5, frame.shape).astype(np.uint8)
+    frame = np.clip(frame + noise, 0, 255)
+    return frame
+
+def apply_blur(frame):
+    # Apply Gaussian Blur with kernel 3x3 or 5x5
+    if np.random.rand() < 0.5:
+        ksize = np.random.choice([3, 5])
+        return cv2.GaussianBlur(frame, (ksize, ksize), 0)
+    else:
+        return frame
+
+def random_shift(frame):
+    max_shift = 2
+    tx = np.random.randint(-max_shift, max_shift + 1)
+    ty = np.random.randint(-max_shift, max_shift + 1)
+    M = np.float32([[1, 0, tx], [0, 1, ty]])
+    frame = cv2.warpAffine(frame, M, (frame.shape[1], frame.shape[0]), borderMode=cv2.BORDER_REFLECT)
+    return frame
+
+def augment_trajectory(traj):
+
+    new_obs = []
+    for obs in traj.obs:
+        frame = obs.copy()
+        frame = random_brightness(frame)
+        frame = apply_blur(frame)
+        frame = random_shift(frame)
+        new_obs.append(frame)
+    
+    new_traj = Trajectory(
+        obs=np.stack(new_obs),
+        acts=np.array(traj.acts),
+        infos=traj.infos,
+        terminal=traj.terminal
+    )
+
+
+    return new_traj
 
 class RetroPettingZoo(AECEnv):
     def __init__(self, env):
@@ -225,8 +287,21 @@ class ResizeObservation(gym.ObservationWrapper):
 
 
 class TrainAndLoggingCallback(BaseCallback):
-    def __init__(self, check_freq, save_path, save_freq, model, use_curriculum = False, verbose=1, reward_net=None):
+    def __init__(
+            self, 
+            check_freq, 
+            save_path, 
+            save_freq, 
+            model, 
+            use_curriculum = False, 
+            verbose=1, 
+            reward_net=None, 
+            logger=None,
+            use_call=False
+        ):
+        
         super(TrainAndLoggingCallback, self).__init__(verbose)
+        
         self.check_freq = check_freq
         self.save_freq = save_freq
         self.save_path = save_path
@@ -239,21 +314,40 @@ class TrainAndLoggingCallback(BaseCallback):
         self.episode_rewards = []
         self.current_episode_reward = 0
         self.counter = 0
+        self.my_logger =  None
+        self.use_call = use_call
 
+        if logger is not None:
+            self.my_logger = logger
 
     def _init_callback(self):
         if self.save_path is not None:
             os.makedirs(self.save_path, exist_ok=True)
 
     def __call__(self, _locals=None, _globals=None):
-        self.counter += 1
-        latest_model = get_latest_model(self.save_path)
-        next_save_step = (int(re.search(r"best_model_(\d+)", str(latest_model)).group(1)) + self.check_freq) if latest_model else self.counter 
-        model_path = self.save_path / f"best_model_{next_save_step}"
-        reward_path = self.save_path / f"reward_net_{next_save_step}.pt"
-        self.model.save(model_path)
-        torch.save(self.reward_net.state_dict(), reward_path)
-        print(f"Model saved in: {model_path}")
+        if self.use_call:
+            self.counter += 1
+    
+            latest_model = get_latest_model(self.save_path)
+            next_save_step = (int(re.search(r"best_model_(\d+)", str(latest_model)).group(1)) + 1) if latest_model else self.counter 
+            model_path = self.save_path / f"best_model_{next_save_step}"
+            reward_path = self.save_path / f"reward_net_{next_save_step}.pt"
+            self.model.save(model_path)
+            torch.save(self.reward_net.state_dict(), reward_path)
+    
+            
+            # logger = self.model.get_logger()
+            for key, value in self.logger.name_to_value.items():
+                self.my_logger.record(key, value)
+    
+            next_save_step = int(next_save_step)
+    
+            # self.my_logger.record("custom/timestep", next_save_step)
+            self.my_logger.dump(next_save_step)
+    
+            print("timestep", next_save_step)
+            
+            print(f"Model saved in: {model_path}")
 
     def _on_step(self):
         reward = self.locals["rewards"][0]
