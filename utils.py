@@ -18,6 +18,55 @@ from torchvision import transforms
 from torchvision.transforms import functional as TF
 from PIL import Image
 import torch
+from gymnasium.spaces import MultiBinary, Discrete
+
+class NoSelectStartWrapper(gym.ActionWrapper):
+    def __init__(self, env, button_names=None):
+        super().__init__(env)
+
+        self.original_action_space = env.action_space
+        self.button_names = button_names
+        self.filtered_actions = None
+
+        if isinstance(env.action_space, MultiBinary):
+            self.select_idx = self._find_button_index('SELECT')
+            self.start_idx = self._find_button_index('START')
+
+            if self.select_idx is None or self.start_idx is None:
+                raise ValueError("SELECT and START must be in button_names for MultiBinary.")
+
+        elif isinstance(env.action_space, Discrete):
+            if not hasattr(env, 'combo_array'):
+                raise AttributeError("Discrete space must have a combo_array attribute.")
+            self._filter_combo_array()
+            self.action_space = Discrete(len(self.filtered_actions))
+        else:
+            raise NotImplementedError("Only MultiBinary and Discrete action spaces are supported.")
+
+    def _find_button_index(self, name):
+        if self.button_names is None:
+            return None
+        try:
+            return self.button_names.index(name)
+        except ValueError:
+            return None
+
+    def _filter_combo_array(self):
+        self.filtered_actions = [
+            a for a in self.env.combo_array if 'SELECT' not in a and 'START' not in a
+        ]
+
+    def action(self, action):
+        if isinstance(self.original_action_space, MultiBinary):
+            action[self.select_idx] = 0
+            action[self.start_idx] = 0
+            return action
+
+        elif isinstance(self.original_action_space, Discrete):
+            return self.filtered_actions[action]
+
+    def reverse_action(self, action):
+        return action
 
 augmentation_fn = transforms.Compose([
     transforms.ToPILImage(),
