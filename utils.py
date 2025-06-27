@@ -20,46 +20,46 @@ from PIL import Image
 import torch
 from gymnasium.spaces import MultiBinary, Discrete
 
-class NoSelectStartWrapper(gym.ActionWrapper):
-    def __init__(self, env, button_names=None):
+class ExcludeButtonsWrapper(gym.ActionWrapper):
+    def __init__(self, env, button_names, excluded_buttons):
         super().__init__(env)
 
         self.original_action_space = env.action_space
         self.button_names = button_names
+        self.excluded_buttons = excluded_buttons
         self.filtered_actions = None
 
         if isinstance(env.action_space, MultiBinary):
-            self.select_idx = self._find_button_index('SELECT')
-            self.start_idx = self._find_button_index('START')
+            self.excluded_indices = [self._find_button_index(b) for b in excluded_buttons]
 
-            if self.select_idx is None or self.start_idx is None:
-                raise ValueError("SELECT and START must be in button_names for MultiBinary.")
+            if any(idx is None for idx in self.excluded_indices):
+                raise ValueError("Todos os botões excluídos devem estar em button_names.")
 
         elif isinstance(env.action_space, Discrete):
             if not hasattr(env, 'combo_array'):
                 raise AttributeError("Discrete space must have a combo_array attribute.")
             self._filter_combo_array()
             self.action_space = Discrete(len(self.filtered_actions))
+
         else:
             raise NotImplementedError("Only MultiBinary and Discrete action spaces are supported.")
 
     def _find_button_index(self, name):
-        if self.button_names is None:
-            return None
         try:
             return self.button_names.index(name)
         except ValueError:
             return None
 
     def _filter_combo_array(self):
-        self.filtered_actions = [
-            a for a in self.env.combo_array if 'SELECT' not in a and 'START' not in a
-        ]
+        def is_valid(combo):
+            return not any(b in combo for b in self.excluded_buttons)
+
+        self.filtered_actions = [a for a in self.env.combo_array if is_valid(a)]
 
     def action(self, action):
         if isinstance(self.original_action_space, MultiBinary):
-            action[self.select_idx] = 0
-            action[self.start_idx] = 0
+            for idx in self.excluded_indices:
+                action[idx] = 0
             return action
 
         elif isinstance(self.original_action_space, Discrete):
