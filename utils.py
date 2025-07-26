@@ -20,6 +20,17 @@ from PIL import Image
 import torch
 from gymnasium.spaces import MultiBinary, Discrete
 
+class NormalizeObs(gym.ObservationWrapper):
+    def __init__(self, env):
+        super().__init__(env)
+        obs_shape = self.observation_space.shape
+        self.observation_space = gym.spaces.Box(
+            low=0.0, high=1.0, shape=obs_shape, dtype=np.float32
+        )
+
+    def observation(self, obs):
+        return obs.astype(np.float32) / 255.0
+
 class ExcludeButtonsWrapper(gym.ActionWrapper):
     def __init__(self, env, button_names, excluded_buttons):
         super().__init__(env)
@@ -78,7 +89,7 @@ augmentation_fn = transforms.Compose([
 ])
 
 def random_brightness(frame):
-    factor = np.random.uniform(0.8, 1.2)
+    factor = np.random.uniform(0.85, 1.15)
     frame = np.clip(frame * factor, 0, 255).astype(np.uint8)
     return frame
 
@@ -90,13 +101,12 @@ def add_noise(frame):
 def apply_blur(frame):
     # Apply Gaussian Blur with kernel 3x3 or 5x5
     if np.random.rand() < 0.5:
-        ksize = np.random.choice([3, 5])
-        return cv2.GaussianBlur(frame, (ksize, ksize), 0)
+        return cv2.GaussianBlur(frame, (3, 3), 0)
     else:
         return frame
 
 def random_shift(frame):
-    max_shift = 2
+    max_shift = 1
     tx = np.random.randint(-max_shift, max_shift + 1)
     ty = np.random.randint(-max_shift, max_shift + 1)
     M = np.float32([[1, 0, tx], [0, 1, ty]])
@@ -195,28 +205,32 @@ class AugmentObservation(gym.ObservationWrapper):
 
     def observation(self, obs):
         # obs: shape (stack, H, W, C)
-        augmented = np.zeros_like(obs)
+        augmented = obs
 
-        # for i in range(obs.shape[0]):
-        frame = obs.copy()
-        frame = self.random_brightness(frame)
-        frame = self.apply_blur(frame)
-        if self.noise:
-            frame = self.add_noise(frame)
-        frame = self.random_shift(frame)
-            
-        # augmented[i] = frame
-        augmented = frame
-
-        if self.debug:
-            obs_bgr = cv2.cvtColor(augmented, cv2.COLOR_RGB2BGR)
-            cv2.imshow("Augmentation", obs_bgr)
-            cv2.waitKey(1)
+        if np.random.rand() < 0.5:
+            augmented = np.zeros_like(obs)
+    
+            # for i in range(obs.shape[0]):
+            frame = obs.copy()
+            frame = self.random_brightness(frame)
+            frame = self.safe_blur(frame)
+            if self.noise:
+                frame = self.add_noise(frame)
+            frame = self.random_shift(frame)
+                
+            # augmented[i] = frame
+            augmented = frame
+    
+            if self.debug:
+                obs_bgr = cv2.cvtColor(augmented, cv2.COLOR_RGB2BGR)
+                cv2.imshow("Augmentation", obs_bgr)
+                cv2.waitKey(1)
+            return augmented
 
         return augmented
 
     def random_brightness(self, frame):
-        factor = np.random.uniform(0.8, 1.2)
+        factor = np.random.uniform(0.85, 1.15)
         frame = np.clip(frame * factor, 0, 255).astype(np.uint8)
         return frame
 
@@ -225,16 +239,35 @@ class AugmentObservation(gym.ObservationWrapper):
         frame = np.clip(frame + noise, 0, 255)
         return frame
 
-    def apply_blur(self, frame):
-        # Apply Gaussian Blur with kernel 3x3 or 5x5
-        if np.random.rand() < 0.5:
-            ksize = np.random.choice([3, 5])
-            return cv2.GaussianBlur(frame, (ksize, ksize), 0)
-        else:
-            return frame
+    def safe_blur(self, frame):
+        """Blur applied to bck, not to ememy/missiles"""
+        if np.random.rand() < 0.4:
+            important_mask = self.get_important_objects_mask(frame)
+            
+            blurred = cv2.GaussianBlur(frame, (3, 3), 0)
+            
+            result = np.where(important_mask[..., np.newaxis], frame, blurred)
+            return result.astype(np.uint8)
+        return frame
+
+    def get_important_objects_mask(self, frame):
+        hsv = cv2.cvtColor(frame, cv2.COLOR_RGB2HSV)
+        
+        red_low = np.array([0, 120, 70])
+        red_high = np.array([10, 255, 255])
+        red_mask = cv2.inRange(hsv, red_low, red_high)
+        
+        blue_low = np.array([90, 50, 50])
+        blue_high = np.array([130, 255, 255])
+        blue_mask = cv2.inRange(hsv, blue_low, blue_high)
+        
+        combined = np.logical_or(red_mask > 0, blue_mask > 0)
+        
+        kernel = np.ones((3, 3), np.uint8)
+        return cv2.dilate(combined.astype(np.uint8), kernel, iterations=1)
 
     def random_shift(self, frame):
-        max_shift = 2
+        max_shift = 1
         tx = np.random.randint(-max_shift, max_shift + 1)
         ty = np.random.randint(-max_shift, max_shift + 1)
         M = np.float32([[1, 0, tx], [0, 1, ty]])
@@ -333,6 +366,27 @@ class ResizeObservation(gym.ObservationWrapper):
 
     def observation(self, obs):
         return cv2.resize(obs, self.shape, interpolation=cv2.INTER_AREA)
+
+
+class GrayResizeWrapper(gym.ObservationWrapper):
+    def __init__(self, env, width=84, height=84, keep_dim=True):
+        super().__init__(env)
+        self.width = width
+        self.height = height
+        self.keep_dim = keep_dim  # True → (H, W, 1), False → (H, W)
+
+        shape = (self.height, self.width, 1) if keep_dim else (self.height, self.width)
+        self.observation_space = gym.spaces.Box(low=0, high=255, shape=shape, dtype=np.uint8)
+
+    def observation(self, obs):
+        # obs: RGB image with shape (H, W, 3)
+        gray = cv2.cvtColor(obs, cv2.COLOR_RGB2GRAY)
+        resized = cv2.resize(gray, (self.width, self.height), interpolation=cv2.INTER_AREA)
+
+        if self.keep_dim:
+            resized = np.expand_dims(resized, axis=-1)  # (H, W, 1)
+
+        return resized.astype(np.uint8)
 
 
 class TrainAndLoggingCallback(BaseCallback):
