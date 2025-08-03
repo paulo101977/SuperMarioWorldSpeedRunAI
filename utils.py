@@ -412,8 +412,6 @@ class TrainAndLoggingCallback(BaseCallback):
         self.model = model
         self.reward_net=reward_net
 
-        self.best_reward = float('-inf')
-        self.worst_reward = float('+inf')
         self.episode_rewards = []
         self.current_episode_reward = 0
         self.counter = 0
@@ -461,31 +459,13 @@ class TrainAndLoggingCallback(BaseCallback):
         self.episode_rewards.append(self.current_episode_reward)
 
         if done:
-            # average_reward = sum(self.episode_rewards) / len(self.episode_rewards)
-            # best_reward = max(self.episode_rewards)
-            # self.worst_reward = min(self.episode_rewards)
-            # sum_rewards = sum(self.episode_rewards)
-
-            # self.best_reward = max(self.best_reward, best_reward)
-
-            # self.logger.record("average_reward", average_reward)
-            # self.logger.record("best_reward", self.best_reward)
-            # self.logger.record("worst_reward", self.worst_reward)
-            # self.logger.record("sum_rewards", sum_rewards)
-
             steps_count = len(self.episode_rewards)
 
             if self.use_curriculum:
                 self.logger.record("current_phase", self.training_env.get_attr("current_phase")[0])
 
-            # print(f"Done Rewards Step Cnt: {steps_count}, Average Rwd: {average_reward}, Best Rwd: {self.best_reward}, Worst Rwd: {self.worst_reward}, sum:{sum_rewards}")
-
             print(f"Done Rewards Step Cnt: {steps_count}")
-            
-            # self.current_episode_reward = 0
             self.episode_rewards = []
-            # self.best_reward = float('-inf')
-            # self.worst_reward = float('+inf')
         
         if self.n_calls % self.check_freq == 0 and len(self.episode_rewards) > 0:
             latest_model = get_latest_model(self.save_path)

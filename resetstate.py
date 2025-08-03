@@ -1,4 +1,6 @@
 import gymnasium as gym
+import numpy as np
+import random
 
 class ResetStateWrapper(gym.Wrapper):
     def __init__(self, env, MAX_EPISODE):
@@ -10,12 +12,8 @@ class ResetStateWrapper(gym.Wrapper):
 
         self.lives = 0
         self.score = 0
-        self.stage = 0
-        self.time = 0
         self.position = 0
-        self.stucked_count = 0
-        self.lost_lives = 0
-        self.tank_health = 0
+        self.stuck_count = 0
 
     def reset(self, **kwargs):
         obs, info = self.env.reset(**kwargs)
@@ -24,16 +22,17 @@ class ResetStateWrapper(gym.Wrapper):
         
         self.lives = 0
         self.score = 0
-        self.stage = 0
-        self.time = 0
         self.position = 0
-        self.stucked_count = 0
-        self.lost_lives = 0
-        self.tank_health = 0
+        self.stuck_count = 0
 
         return obs, info
 
     def step(self, action):
+        # prevent go to another stage
+        if self.position > 32000:
+            action = np.zeros(12)
+            action[0] = random.randint(0, 1)
+        
         obs, reward, done, trunc, info = self.env.step(action)
 
         # reward = 0
@@ -44,10 +43,7 @@ class ResetStateWrapper(gym.Wrapper):
         # current
         lives = info['lives']
         score = info['score']
-        stage = info['stage']
-        time = info['time']
         position = info['position']
-        tank_health = info['tank_health']
 
         # existential
         # reward -= 0.001
@@ -56,10 +52,14 @@ class ResetStateWrapper(gym.Wrapper):
         if self.steps == 0:
             self.lives = info['lives']
             self.score = info['score']
-            self.stage = info['stage']
-            self.time = info['time']
             self.position = info['position']
-            self.tank_health = info['tank_health']
+
+        #if self.position < 20000 and self.position >= 8000: # first part
+        #if self.position < 13000 and self.position >= 12768: # second part
+        #if self.position < 17000 and self.position >= 16266: # third part
+        if self.position < 20000 and self.position >= 18550: # final part
+            done = True
+            reward += 1.0
 
         if self.score != score:
             # reward += 1
@@ -68,41 +68,28 @@ class ResetStateWrapper(gym.Wrapper):
 
         if lives < self.lives:
             reward -= 1.0
-
-        if tank_health < self.tank_health:
-            reward -= 0.3
-
-        if time == 0:
-            reward -= 1.0
             done = True
 
         if lives == 0:
             done = True
 
-        if stage > 1:
-            reward += 1
-            done = True
-
-        if self.position != position:
-            # reward += 0.001
-            # reward += 0.0001
-            # reward += 0.0005
+        if position > self.position :
             reward += 0.001
-            self.stucked_count = 0
+            self.stuck_count = 0
         else:
-            self.stucked_count += 1
+            self.stuck_count += 1
 
-        # if self.stucked_count > 2000:
-        if self.stucked_count > 4000:
-            reward -= 0.01
-
+        if self.stuck_count > 2000:
+            done = True
+            reward -= 1.0
+        
         self.steps += 1
 
         if self.MAX_EPISODE > 0 and self.steps > self.MAX_EPISODE:
             # reward -= 0.5
             done = True
 
-
+        # Normalize
         if reward > 1.0:
             reward = 1.0
         if reward < -1.0:
@@ -111,9 +98,6 @@ class ResetStateWrapper(gym.Wrapper):
         # update next iteration
         self.lives = lives
         self.score = score
-        self.stage = stage
-        self.time = time
         self.position = position
-        self.tank_health = tank_health
 
         return obs, reward, done, trunc, info
