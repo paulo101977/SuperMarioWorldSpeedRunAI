@@ -9,79 +9,96 @@ class ResetStateWrapper(gym.Wrapper):
         self.env = env
         self.steps = 0
         self.MAX_EPISODE = MAX_EPISODE
-
-        self.lives = 0
-        self.score = 0
-        self.position = 0
         self.stuck_count = 0
+
+        self.initial_values = {
+            'act': 0, 
+            # 'game_mode': 12, 
+            # 'level_end_bonus': 0, 
+            'score': 0, 
+            'lives': 3, 
+            'rings': 0, 
+            'screen_x_end': 10656, 
+            'screen_x': 0, 
+            'screen_y': 0, 
+            'x': 0, 
+            'y': 0, 
+            'zone': 0
+        }
+
+        self.last_values = self.initial_values
 
     def reset(self, **kwargs):
         obs, info = self.env.reset(**kwargs)
         
         self.steps = 0
-        
-        self.lives = 0
-        self.score = 0
-        self.position = 0
         self.stuck_count = 0
+        
+        self.last_values = self.initial_values
 
         return obs, info
 
     def step(self, action):
-        # prevent go to another stage
-        if self.position > 32000:
-            action = np.zeros(12)
-            action[0] = random.randint(0, 1)
-        
         obs, reward, done, trunc, info = self.env.step(action)
 
         # reward = 0
         reward = 0 # new score reward
 
-        # {'health': 10, 'lives': 29, 'points': 0, 'stage': 0}
-
         # current
-        lives = info['lives']
+        act = info['act']
         score = info['score']
-        position = info['position']
+        lives = info['lives']
+        screen_x_end = info['screen_x_end']
+        screen_x = info['screen_x']
+        zone = info['zone']
+        rings = info['rings']
 
         # existential
         # reward -= 0.001
 
-        # initial
+        # # set initial values
         if self.steps == 0:
-            self.lives = info['lives']
-            self.score = info['score']
-            self.position = info['position']
+            self.last_values = info
+    
+        # Penalty for excessive jumping
+        if action in [4, 5, 6]:
+            reward -= 0.3
+        
+        # Existential
+        reward -= 0.05
 
-        #if self.position < 20000 and self.position >= 8000: # first part
-        #if self.position < 13000 and self.position >= 12768: # second part
-        #if self.position < 17000 and self.position >= 16266: # third part
-        if self.position < 20000 and self.position >= 18550: # final part
-            done = True
+        # reward for velocity (make loops, etc.)
+        if self.last_values['screen_x'] > 0:
+            velocity = screen_x - self.last_values['screen_x']
+
+            if velocity >= 4:
+                reward += 0.1
+            elif velocity == 0: # stopped
+                reward -= 0.05
+
+        # reward for advancing the stage as far as possible
+        max_screen = self.last_values['screen_x_end']
+        if screen_x > self.last_values['screen_x']:
+            reward += (screen_x / max_screen) * 0.5
+        elif screen_x <= self.last_values['screen_x']:
+            reward -= 0.02
+            
+        # negative reward for Sonic collide with obstacle
+        if rings < self.last_values['rings']:
+            reward -= 0.5
+            
+        # ################## end episode ############
+        # ######### first stage of curriculum is 4000 #####
+        if screen_x >= self.last_values['screen_x_end'] or screen_x >= max_screen:
             reward += 1.0
+            done = True
 
-        if self.score != score:
-            # reward += 1
-            # reward += 0.3
-            reward += 0.1
 
-        if lives < self.lives:
+        if lives < self.last_values['lives']:
             reward -= 1.0
             done = True
 
-        if lives == 0:
-            done = True
-
-        if position > self.position :
-            reward += 0.001
-            self.stuck_count = 0
-        else:
-            self.stuck_count += 1
-
-        if self.stuck_count > 2000:
-            done = True
-            reward -= 1.0
+        # ################## end negative rewards ############
         
         self.steps += 1
 
@@ -96,8 +113,12 @@ class ResetStateWrapper(gym.Wrapper):
             reward = -1.0
 
         # update next iteration
-        self.lives = lives
-        self.score = score
-        self.position = position
+        self.last_values['act'] = act
+        self.last_values['score'] = score
+        self.last_values['lives'] = lives
+        self.last_values['screen_x_end'] = screen_x_end
+        self.last_values['screen_x'] = screen_x
+        self.last_values['zone'] = zone
+        self.last_values['rings'] = rings
 
         return obs, reward, done, trunc, info
